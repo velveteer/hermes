@@ -1,5 +1,15 @@
 #include "../simdjson/singleheader/simdjson.h"
+#include <new>
 using namespace simdjson;
+
+// Bytes allocaValue reserves. A Value buffer is reused in place as an
+// array or object and their iterators.
+static_assert(sizeof(ondemand::value) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::array) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::object) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::array_iterator) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::object_iterator) <= 32, "allocaValue is too small");
+
 extern "C" {
   ondemand::parser *parser_init(size_t max_cap) {
     return new ondemand::parser{max_cap};
@@ -48,11 +58,16 @@ extern "C" {
     return val.get_object().error();
   }
 
+  // Writes the iterator over val.
   error_code get_object_iter_from_value(ondemand::value &val) {
     ondemand::object obj;
     auto error = val.get_object().get(obj);
     if (error != SUCCESS) { return error; }
-    return obj.begin().error();
+    ondemand::object_iterator it;
+    error = obj.begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (&val) ondemand::object_iterator(it);
+    return SUCCESS;
   }
 
   bool obj_iter_is_done(ondemand::object_iterator &obj) {
@@ -112,20 +127,31 @@ extern "C" {
     return SUCCESS;
   }
 
+  // Writes the iterator over val.
   error_code get_array_iter_from_value(ondemand::value &val) {
     ondemand::array arr;
     auto error = val.get_array().get(arr);
     if (error != SUCCESS) { return error; }
-    return arr.begin().error();
+    ondemand::array_iterator it;
+    error = arr.begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (&val) ondemand::array_iterator(it);
+    return SUCCESS;
   }
 
+  // Writes the iterator over val. Counting first leaves the array at its
+  // first element, where the iterator must start.
   error_code get_array_iter_len_from_value(ondemand::value &val, size_t &len) {
     ondemand::array arr;
     auto error = val.get_array().get(arr);
     if (error != SUCCESS) { return error; }
-    error = arr.begin().error();
+    error = arr.count_elements().get(len);
     if (error != SUCCESS) { return error; }
-    return arr.count_elements().get(len);
+    ondemand::array_iterator it;
+    error = arr.begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (&val) ondemand::array_iterator(it);
+    return SUCCESS;
   }
 
   bool arr_iter_is_done(ondemand::array_iterator &arr) {

@@ -52,6 +52,7 @@ withInputBuffer bs f = do
   F.withForeignPtr pStr (f . InputBuffer) `finally` F.finalizeForeignPtr pStr
 {-# INLINE withInputBuffer #-}
 
+-- | Room for a value or any type reused in its place. Checked in cbits/lib.cpp.
 allocaValue :: (Value -> IO a) -> IO a
-allocaValue f = F.allocaBytes 24 $ \val -> f (Value val)
+allocaValue f = F.allocaBytes 32 $ \val -> f (Value val)
 {-# INLINE allocaValue #-}
