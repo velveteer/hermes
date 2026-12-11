@@ -85,7 +85,7 @@ foreign import ccall unsafe "get_object_from_value"
 
 foreign import ccall unsafe "get_object_iter_from_value"
   getObjectIterFromValueImpl
-    :: Value -> IO CInt
+    :: Value -> ObjectIter -> IO CInt
 
 foreign import ccall unsafe "obj_iter_is_done"
   objectIterIsDoneImpl
@@ -117,11 +117,11 @@ foreign import ccall unsafe "double_array"
 
 foreign import ccall unsafe "get_array_iter_from_value"
   getArrayIterFromValueImpl
-    :: Value -> IO CInt
+    :: Value -> ArrayIter -> IO CInt
 
 foreign import ccall unsafe "get_array_iter_len_from_value"
   getArrayIterLenFromValueImpl
-    :: Value -> Ptr CSize -> IO CInt
+    :: Value -> Ptr CSize -> ArrayIter -> IO CInt
 
 foreign import ccall unsafe "arr_iter_is_done"
   arrayIterIsDoneImpl
@@ -137,11 +137,11 @@ foreign import ccall unsafe "arr_iter_move_next"
 
 foreign import ccall unsafe "reset_array"
   resetArrayImpl
-    :: Array -> IO ()
+    :: Value -> IO ()
 
 foreign import ccall unsafe "reset_object"
   resetObjectImpl
-    :: Object -> IO ()
+    :: Value -> IO ()
 
 foreign import ccall unsafe "find_field_unordered"
   findFieldUnorderedImpl

@@ -67,8 +67,7 @@ import Data.Hermes.SIMDJSON.Bindings
   , resetObjectImpl
   )
 import Data.Hermes.SIMDJSON.Types
-  ( Array (..)
-  , Document (..)
+  ( Document (..)
   , Object (..)
   , Parser (..)
   , SIMDDocument
@@ -162,12 +161,8 @@ instance Alternative Decoder where
                   -- This is necessary since when iterating over arrays and objects
                   -- we do not want to re-enter the object/array. simdjson lets us
                   -- "reset" the iterator so we can parse it anew.
-                  when (valType == Just VArray) $ do
-                    let (Value vptr) = val
-                    resetArrayImpl (Array $ F.castPtr vptr)
-                  when (valType == Just VObject) $ do
-                    let (Value vptr) = val
-                    resetObjectImpl (Object $ F.castPtr vptr)
+                  when (valType == Just VArray) $ resetArrayImpl val
+                  when (valType == Just VObject) $ resetObjectImpl val
                   run (b val)
               )
 
@@ -411,6 +406,6 @@ local f (DecoderM m) = DecoderM . ReaderT $ runReaderT m . f
 -- >   <*> liftObjectDecoder (objectAsMap pure text)))
 liftObjectDecoder :: Decoder a -> FieldsDecoder a
 liftObjectDecoder decoder = FieldsDecoder $ \(Object obj) -> Decoder $ \_ -> do
-  liftIO $ resetObjectImpl (Object obj)
+  liftIO $ resetObjectImpl (Value $ F.castPtr obj)
   runDecoder decoder (Value $ F.castPtr obj)
 {-# INLINE liftObjectDecoder #-}

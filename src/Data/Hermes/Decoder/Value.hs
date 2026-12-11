@@ -371,21 +371,19 @@ withType f = Decoder $ \val -> runDecoder getType val >>= \ty -> runDecoder (f t
 -- Internal Functions
 
 -- | Helper to work with an ArrayIter started from a Value assumed to be an Array.
-withArrayIter :: (ArrayIter -> DecoderM a) -> Decoder a
-withArrayIter f = Decoder $ \(Value valPtr) ->
-  withRunInIO $ \run -> do
-    err <- getArrayIterFromValueImpl (Value valPtr)
+withArrayIter :: (ArrayIter -> Value -> DecoderM a) -> Decoder a
+withArrayIter f = Decoder $ \val ->
+  withRunInIO $ \run -> allocaArrayIter $ \iter elemPtr -> do
+    err <- getArrayIterFromValueImpl val iter
     run $ do
       handleErrorCode (typePrefix "array") err
-      f (ArrayIter $ F.castPtr valPtr)
+      f iter elemPtr
 {-# INLINE withArrayIter #-}
 
 -- | Execute a function on each Value in an ArrayIter and
 -- accumulate the results into a list.
-iterateOverArray :: Decoder a -> ArrayIter -> DecoderM [a]
-iterateOverArray f iterPtr =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> run $ go (0 :: Int) DList.empty valPtr
+iterateOverArray :: Decoder a -> ArrayIter -> Value -> DecoderM [a]
+iterateOverArray f iterPtr = go (0 :: Int) DList.empty
   where
     go !n acc valPtr = do
       isOver <- fmap F.toBool . liftIO $ arrayIterIsDoneImpl iterPtr
@@ -403,26 +401,27 @@ iterateOverArray f iterPtr =
 {-# INLINE iterateOverArray #-}
 
 -- | Helper to work with an ArrayIter and its length.
-withArrayLenIter :: (ArrayIter -> Int -> DecoderM a) -> Decoder a
-withArrayLenIter f = Decoder $ \(Value valPtr) -> do
+withArrayLenIter :: (ArrayIter -> Value -> Int -> DecoderM a) -> Decoder a
+withArrayLenIter f = Decoder $ \val -> do
   outLen <- scratch
-  err <- liftIO $ getArrayIterLenFromValueImpl (Value valPtr) outLen
-  len <- fmap fromIntegral . liftIO $ F.peek outLen
-  handleErrorCode "" err
-  f (ArrayIter $ F.castPtr valPtr) len
+  withRunInIO $ \run -> allocaArrayIter $ \iter elemPtr -> do
+    err <- getArrayIterLenFromValueImpl val outLen iter
+    len <- fromIntegral <$> F.peek outLen
+    run $ do
+      handleErrorCode "" err
+      f iter elemPtr len
 {-# INLINE withArrayLenIter #-}
 
 -- | Execute a function on each Value in an ArrayIter and
 -- accumulate the results into a generic `Vector`.
-iterateOverArrayLen :: (G.Vector v a) => Decoder a -> ArrayIter -> Int -> DecoderM (v a)
-iterateOverArrayLen f iterPtr len =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> do
-      v <- GM.new len
-      _ <- run . runDecoderPrimM $ go (0 :: Int) v valPtr
-      G.unsafeFreeze v
+iterateOverArrayLen :: (G.Vector v a) => Decoder a -> ArrayIter -> Value -> Int -> DecoderM (v a)
+iterateOverArrayLen f iterPtr valPtr len =
+  withRunInIO $ \run -> do
+    v <- GM.new len
+    _ <- run . runDecoderPrimM $ go (0 :: Int) v
+    G.unsafeFreeze v
   where
-    go !n acc valPtr = do
+    go !n acc = do
       isOver <- fmap F.toBool . DecoderPrimM . liftIO $ arrayIterIsDoneImpl iterPtr
       if not isOver
         then do
@@ -432,19 +431,19 @@ iterateOverArrayLen f iterPtr len =
             !result <- DecoderPrimM $ runDecoder f valPtr
             DecoderPrimM . liftIO $ arrayIterMoveNextImpl iterPtr
             GM.unsafeWrite acc n result
-          go (n + 1) acc valPtr
+          go (n + 1) acc
         else
           pure acc
 {-# INLINE iterateOverArrayLen #-}
 
 -- | Helper to work with an ObjectIter started from a Value assumed to be an Object.
-withObjectIter :: (ObjectIter -> DecoderM a) -> Decoder a
-withObjectIter f = Decoder $ \(Value valPtr) ->
-  withRunInIO $ \run -> do
-    err <- getObjectIterFromValueImpl (Value valPtr)
+withObjectIter :: (ObjectIter -> Value -> DecoderM a) -> Decoder a
+withObjectIter f = Decoder $ \val ->
+  withRunInIO $ \run -> allocaObjectIter $ \iter elemPtr -> do
+    err <- getObjectIterFromValueImpl val iter
     run $ do
       handleErrorCode (typePrefix "object") err
-      f (ObjectIter $ F.castPtr valPtr)
+      f iter elemPtr
 {-# INLINE withObjectIter #-}
 
 -- | Execute a function on each Field in an ObjectIter and accumulate into a `Map`.
@@ -453,14 +452,13 @@ iterateOverFieldsMap
   => (Text -> Decoder a)
   -> Decoder b
   -> ObjectIter
+  -> Value
   -> DecoderM (Map a b)
-iterateOverFieldsMap fk fv iterPtr =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> run $ do
-      (keyPtr, lenPtr) <- scratchPair
-      go M.empty keyPtr lenPtr valPtr
+iterateOverFieldsMap fk fv iterPtr valPtr = do
+  (keyPtr, lenPtr) <- scratchPair
+  go M.empty keyPtr lenPtr
   where
-    go !acc keyPtr lenPtr valPtr = do
+    go !acc keyPtr lenPtr = do
       isOver <- fmap F.toBool . liftIO $ objectIterIsDoneImpl iterPtr
       if not isOver
         then do
@@ -475,7 +473,7 @@ iterateOverFieldsMap fk fv iterPtr =
               v <- runDecoder fv valPtr
               pure (k, v)
           liftIO $ objectIterMoveNextImpl iterPtr
-          go (M.insert k v acc) keyPtr lenPtr valPtr
+          go (M.insert k v acc) keyPtr lenPtr
         else
           pure acc
 {-# INLINE iterateOverFieldsMap #-}
@@ -486,14 +484,13 @@ iterateOverFieldsMapExcluding
   -> (Text -> Decoder a)
   -> Decoder b
   -> ObjectIter
+  -> Value
   -> DecoderM (Map a b)
-iterateOverFieldsMapExcluding fields fk fv iterPtr =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> run $ do
-      (keyPtr, lenPtr) <- scratchPair
-      go M.empty keyPtr lenPtr valPtr
+iterateOverFieldsMapExcluding fields fk fv iterPtr valPtr = do
+  (keyPtr, lenPtr) <- scratchPair
+  go M.empty keyPtr lenPtr
   where
-    go !acc keyPtr lenPtr valPtr = do
+    go !acc keyPtr lenPtr = do
       isOver <- fmap F.toBool . liftIO $ objectIterIsDoneImpl iterPtr
       if not isOver
         then do
@@ -505,7 +502,7 @@ iterateOverFieldsMapExcluding fields fk fv iterPtr =
           if keyTxt `elem` fields
             then do
               liftIO $ objectIterMoveNextImpl iterPtr
-              go acc keyPtr lenPtr valPtr
+              go acc keyPtr lenPtr
             else do
               (k, v) <-
                 withKey keyTxt $ do
@@ -513,7 +510,7 @@ iterateOverFieldsMapExcluding fields fk fv iterPtr =
                   v <- runDecoder fv valPtr
                   pure (k, v)
               liftIO $ objectIterMoveNextImpl iterPtr
-              go (M.insert k v acc) keyPtr lenPtr valPtr
+              go (M.insert k v acc) keyPtr lenPtr
         else
           pure acc
 {-# INLINE iterateOverFieldsMapExcluding #-}
@@ -524,14 +521,13 @@ iterateOverFields
   :: (Text -> Decoder a)
   -> Decoder b
   -> ObjectIter
+  -> Value
   -> DecoderM [(a, b)]
-iterateOverFields fk fv iterPtr =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> run $ do
-      (keyPtr, lenPtr) <- scratchPair
-      go DList.empty keyPtr lenPtr valPtr
+iterateOverFields fk fv iterPtr valPtr = do
+  (keyPtr, lenPtr) <- scratchPair
+  go DList.empty keyPtr lenPtr
   where
-    go acc keyPtr lenPtr valPtr = do
+    go acc keyPtr lenPtr = do
       isOver <- fmap F.toBool . liftIO $ objectIterIsDoneImpl iterPtr
       if not isOver
         then do
@@ -546,7 +542,7 @@ iterateOverFields fk fv iterPtr =
               v <- runDecoder fv valPtr
               pure (k, v)
           liftIO $ objectIterMoveNextImpl iterPtr
-          go (acc <> DList.singleton kv) keyPtr lenPtr valPtr
+          go (acc <> DList.singleton kv) keyPtr lenPtr
         else
           pure $ DList.toList acc
 {-# INLINE iterateOverFields #-}
@@ -555,14 +551,13 @@ iterateOverFieldsFold
   :: state
   -> (Text -> state -> Decoder state)
   -> ObjectIter
+  -> Value
   -> DecoderM state
-iterateOverFieldsFold initial step iterPtr =
-  withRunInIO $ \run ->
-    allocaValue $ \valPtr -> run $ do
-      (keyPtr, lenPtr) <- scratchPair
-      go initial keyPtr lenPtr valPtr
+iterateOverFieldsFold initial step iterPtr valPtr = do
+  (keyPtr, lenPtr) <- scratchPair
+  go initial keyPtr lenPtr
   where
-    go !acc keyPtr lenPtr valPtr = do
+    go !acc keyPtr lenPtr = do
       isOver <- fmap F.toBool . liftIO $ objectIterIsDoneImpl iterPtr
       if not isOver
         then do
@@ -573,7 +568,7 @@ iterateOverFieldsFold initial step iterPtr =
           key <- parseTextFromCStrLen (keyCString, keyLength)
           next <- withKey key $ runDecoder (step key acc) valPtr
           liftIO $ objectIterMoveNextImpl iterPtr
-          go next keyPtr lenPtr valPtr
+          go next keyPtr lenPtr
         else pure acc
 {-# INLINE iterateOverFieldsFold #-}
 
