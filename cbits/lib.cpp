@@ -1,5 +1,29 @@
 #include "../simdjson/singleheader/simdjson.h"
+#include <cstring>
+#include <new>
 using namespace simdjson;
+
+// Buffer sizes from Data.Hermes.SIMDJSON.Wrapper. A value buffer may also
+// hold the array or object it was entered as. An iterator buffer is 48
+// bytes followed by a value buffer for its elements.
+static_assert(sizeof(ondemand::value) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::array) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::object) <= 32, "allocaValue is too small");
+static_assert(sizeof(ondemand::array_iterator) <= 48, "allocaIter is too small");
+static_assert(sizeof(ondemand::object_iterator) <= 48, "allocaIter is too small");
+static_assert(alignof(ondemand::array_iterator) <= 8, "allocaIter is misaligned");
+static_assert(alignof(ondemand::object_iterator) <= 8, "allocaIter is misaligned");
+static_assert(alignof(ondemand::value) <= 8, "allocaIter is misaligned");
+
+// A container over the iterator of val. Arrays and objects start with the
+// same iterator a value holds, and entering one leaves that iterator as is.
+template <typename T>
+static T container_of(const ondemand::value &val) {
+  T out{};
+  std::memcpy(static_cast<void *>(&out), &val, sizeof(ondemand::value));
+  return out;
+}
+
 extern "C" {
   ondemand::parser *parser_init(size_t max_cap) {
     return new ondemand::parser{max_cap};
@@ -44,15 +68,26 @@ extern "C" {
     return doc.at_pointer(pointerSv).get(out);
   }
 
+  // Writes the object over val.
   error_code get_object_from_value(ondemand::value &val) {
-    return val.get_object().error();
-  }
-
-  error_code get_object_iter_from_value(ondemand::value &val) {
     ondemand::object obj;
     auto error = val.get_object().get(obj);
     if (error != SUCCESS) { return error; }
-    return obj.begin().error();
+    new (&val) ondemand::object(obj);
+    return SUCCESS;
+  }
+
+  error_code get_object_iter_from_value(
+      ondemand::value &val,
+      ondemand::object_iterator *out) {
+    ondemand::object obj;
+    auto error = val.get_object().get(obj);
+    if (error != SUCCESS) { return error; }
+    ondemand::object_iterator it;
+    error = std::move(obj).begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (out) ondemand::object_iterator(it);
+    return SUCCESS;
   }
 
   bool obj_iter_is_done(ondemand::object_iterator &obj) {
@@ -85,13 +120,17 @@ extern "C" {
     return val.get_array().get(out);
   }
 
+  // Writes the array over val.
   error_code get_array_len_from_value(
       ondemand::value &val,
       size_t &len) {
-    ondemand::array out;
-    auto error = val.get_array().get(out);
+    ondemand::array arr;
+    auto error = val.get_array().get(arr);
     if (error) { return error; }
-    return out.count_elements().get(len);
+    error = arr.count_elements().get(len);
+    if (error) { return error; }
+    new (&val) ondemand::array(arr);
+    return SUCCESS;
   }
 
   error_code int_array(ondemand::array &arr, int64_t out[]) {
@@ -112,20 +151,35 @@ extern "C" {
     return SUCCESS;
   }
 
-  error_code get_array_iter_from_value(ondemand::value &val) {
+  error_code get_array_iter_from_value(
+      ondemand::value &val,
+      ondemand::array_iterator *out) {
     ondemand::array arr;
     auto error = val.get_array().get(arr);
     if (error != SUCCESS) { return error; }
-    return arr.begin().error();
+    ondemand::array_iterator it;
+    error = std::move(arr).begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (out) ondemand::array_iterator(it);
+    return SUCCESS;
   }
 
-  error_code get_array_iter_len_from_value(ondemand::value &val, size_t &len) {
+  // Counting first leaves the array at its first element, where the
+  // iterator must start.
+  error_code get_array_iter_len_from_value(
+      ondemand::value &val,
+      size_t &len,
+      ondemand::array_iterator *out) {
     ondemand::array arr;
     auto error = val.get_array().get(arr);
     if (error != SUCCESS) { return error; }
-    error = arr.begin().error();
+    error = arr.count_elements().get(len);
     if (error != SUCCESS) { return error; }
-    return arr.count_elements().get(len);
+    ondemand::array_iterator it;
+    error = std::move(arr).begin().get(it);
+    if (error != SUCCESS) { return error; }
+    new (out) ondemand::array_iterator(it);
+    return SUCCESS;
   }
 
   bool arr_iter_is_done(ondemand::array_iterator &arr) {
@@ -140,12 +194,14 @@ extern "C" {
     ++arr;
   }
 
-  void reset_array(ondemand::array &arr) {
-    arr.reset();
+  void reset_array(ondemand::value &val) {
+    auto c = container_of<ondemand::array>(val);
+    (void) c.reset();
   }
 
-  void reset_object(ondemand::object &obj) {
-    obj.reset();
+  void reset_object(ondemand::value &val) {
+    auto c = container_of<ondemand::object>(val);
+    (void) c.reset();
   }
 
   error_code find_field(
